@@ -56,6 +56,43 @@ Once Transmission is running, you can add torrents via:
 
 ---
 
+## Building Your Own Image and QPKG (32-bit ARM support)
+
+`linuxserver/transmission` no longer provides 32-bit ARM images, so on ARMv7 QNAPs (e.g. the TS-x31P series) the install fails with
+`Failed to pull transmission Docker image` (`no matching manifest for linux/arm/v7`).
+This repository can build its own Transmission image for `linux/arm/v7`, `linux/arm64` and `linux/amd64`, and a QPKG that uses it:
+
+- `docker/`: Alpine + `transmission-daemon` with the web UI (Transmission 4.1.x). It accepts the same environment variables
+  as `linuxserver/transmission` (`USER`, `PASS`, `PUID`, `PGID`, `TZ`) plus `DOWNLOAD_DIR` and `WATCH_DIR`.
+- `qdk/`: QNAP's QDK in a container, so the QPKG can be built on any machine with Docker.
+- `qpkg/`: QPKG configuration and icons.
+- `build.sh`: builds and pushes the image, then builds the QPKG with that image.
+
+You need Docker Desktop (or Docker with buildx) and a Docker Hub account with a **public** repository
+(the NAS pulls the image without logging in):
+
+```sh
+docker login
+./build.sh all <dockerhub-user>/transmission
+```
+
+This pushes `<user>/transmission:<version>` and `:latest`, then builds `build/transmission_<version>.qpkg`.
+`./build.sh image …` and `./build.sh qpkg …` run the two steps separately. The Transmission version is the latest
+`transmission-daemon` package in Alpine (`ALPINE_VERSION`, default `3.25`); see the top of `build.sh` for other options.
+
+---
+
+## Troubleshooting
+
+- **The install log only says `Failed to …`**: the last lines of Docker's output are included in the error message
+  in **Control Panel → System → System Logs**.
+- **`bind: address already in use`**: another program uses port 51413 or 9091, typically Download Station or an older
+  Transmission install. Find it over SSH with `netstat -tlnp | grep -E ':9091 |:51413 '`, stop it, then install the QPKG again.
+- **Downloads folder**: when the `Download` shared folder exists, it is used as the default download directory (`/mnt/Download`)
+  with images that support `DOWNLOAD_DIR`, such as the one built from `docker/`.
+
+---
+
 ## Credits
 
 - Built with QNAP's **QDK Kit**.

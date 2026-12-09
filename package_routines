@@ -1,7 +1,7 @@
 #!/bin/bash
 # Default variables 
 PACKAGE_NAME="${PACKAGE_NAME:-transmission}"  # also define in PKG_PRE_REMOVE as that doesn't have access to these variables 
-DOCKER_IMAGE="${DOCKER_IMAGE:-linuxserver/transmission:4.0.6}"
+DOCKER_IMAGE="${DOCKER_IMAGE:-linuxserver/transmission:4.0.6}"  # replaced by build.sh with the image it built
 
 # Unified logging functions
 log() {
@@ -85,7 +85,8 @@ create_all_mounts_file() {
     fi
     # Start fresh by emptying the file
     > "$ALL_MOUNTS_FILE"
-    grep "^\[" "$SMB_CONF" | sed 's/\[\(.*\)\]/\1/' | while read -r SHARE_NAME; do
+    # [global] holds Samba settings, not a shared folder
+    grep "^\[" "$SMB_CONF" | sed 's/\[\(.*\)\]/\1/' | grep -vx "global" | while read -r SHARE_NAME; do
         SHARE_PATH=$(/sbin/getcfg "$SHARE_NAME" path -f "$SMB_CONF")
         if [ -n "$SHARE_PATH" ] && [ -d "$SHARE_PATH" ]; then
             if [ -w "$SHARE_PATH" ]; then
@@ -103,6 +104,11 @@ create_all_mounts_file() {
 # YAML file generation with volumes from mount file
 create_docker_compose_file() {
     create_all_mounts_file
+    # Download into QNAP's default "Download" share when it is mounted (used on first run only)
+    DOWNLOAD_DIR="/downloads"
+    if grep -q ":/mnt/Download:rw$" "${CONFIG_DIR}/all_mounts"; then
+        DOWNLOAD_DIR="/mnt/Download"
+    fi
     COMPOSE_FILE="${QPKG_PATH}/docker-compose.yml"
     cat > "$COMPOSE_FILE" <<EOF
 version: "3.8"
@@ -110,6 +116,7 @@ services:
   ${PACKAGE_NAME}:
     image: ${DOCKER_IMAGE}
     container_name: ${PACKAGE_NAME}
+    restart: unless-stopped
     ports:
       - "9091:9091"
       - "51413:51413"
@@ -117,6 +124,7 @@ services:
     environment:
       USER: "qnap_transmission"
       PASS: "transmission_password"
+      DOWNLOAD_DIR: "${DOWNLOAD_DIR}"
     volumes:
       - "${CONFIG_DIR}:/config"
 EOF
@@ -138,11 +146,11 @@ create_container() {
     log "Creating/Starting the ${PACKAGE_NAME} container using docker compose..."
     create_docker_compose_file
     DC_FILE="${QPKG_PATH}/docker-compose.yml"
-    "$DOCKER_PATH" compose -f "$DC_FILE" up -d
+    OUTPUT=$("$DOCKER_PATH" compose -f "$DC_FILE" up -d 2>&1)
     if [ $? -eq 0 ]; then
         log "${PACKAGE_NAME} container created and started successfully via docker compose."
     else
-        err_log "Failed to create/start ${PACKAGE_NAME} container using docker compose."
+        err_log "Failed to create/start ${PACKAGE_NAME} container using docker compose: $(echo "$OUTPUT" | tail -n 3)"
         return 1
     fi
 }
@@ -164,7 +172,7 @@ pkg_install() {
     log "package_routines copied successfully."
     # Pull the Docker image (docker compose up will pull if needed; we do it explicitly here)
     log "Pulling ${PACKAGE_NAME} Docker image from Docker Hub..."
-    "$DOCKER_PATH" pull ${DOCKER_IMAGE} || err_log "Failed to pull ${PACKAGE_NAME} Docker image."
+    OUTPUT=$("$DOCKER_PATH" pull ${DOCKER_IMAGE} 2>&1) || err_log "Failed to pull ${PACKAGE_NAME} Docker image: $(echo "$OUTPUT" | tail -n 3)"
     log "Docker image pulled successfully."
     # Create (and start) the container using docker compose
     create_container
@@ -181,20 +189,50 @@ pkg_post_install() {
     log "Post-installation steps completed successfully."
 }
 
-pkg_start() {
-    log "Starting ${PACKAGE_NAME} container using docker compose..."
-    detect_primary_volume
-    resolve_qpkg_path
-    detect_docker_compose
+# Non-fatal check that Container Station's docker binary, compose plugin and daemon are all usable.
+# On boot the binary itself may not exist yet, so this can't rely on detect_docker_compose.
+docker_ready() {
+    CONTAINER_STATION_DIR=$(/sbin/getcfg container-station Install_Path -f /etc/config/qpkg.conf)
+    DOCKER_PATH="$CONTAINER_STATION_DIR/bin/docker"
+    [ -n "$CONTAINER_STATION_DIR" ] && [ -x "$DOCKER_PATH" ] || return 1
+    "$DOCKER_PATH" info >/dev/null 2>&1 && "$DOCKER_PATH" compose version >/dev/null 2>&1 || return 1
+    export PATH="$(dirname "$DOCKER_PATH"):$PATH"
+}
+
+start_container() {
     DC_FILE="${QPKG_PATH}/docker-compose.yml"
-    "$DOCKER_PATH" compose -f "$DC_FILE" up -d
+    OUTPUT=$("$DOCKER_PATH" compose -f "$DC_FILE" up -d 2>&1)
     # Check if the container is running by filtering for running services.
     RUNNING_SERVICE=$("$DOCKER_PATH" compose -f "$DC_FILE" ps --services --filter "status=running" | grep -w "${PACKAGE_NAME}")
     if [ -n "$RUNNING_SERVICE" ]; then
         log "${PACKAGE_NAME} container started successfully."
     else
-        err_log "Failed to start ${PACKAGE_NAME} container using docker compose."
+        err_log "Failed to start ${PACKAGE_NAME} container using docker compose: $(echo "$OUTPUT" | tail -n 3)"
     fi
+}
+
+pkg_start() {
+    log "Starting ${PACKAGE_NAME} container using docker compose..."
+    detect_primary_volume
+    resolve_qpkg_path
+    if docker_ready; then
+        start_container
+        return
+    fi
+    # On boot Container Station may need several minutes to bring Docker up (longer than the QPKG
+    # start timeout), so wait for it in the background instead of failing.
+    log "Docker is not ready yet; ${PACKAGE_NAME} will start as soon as it is."
+    (
+        WAITED=0
+        until docker_ready; do
+            if [ "$WAITED" -ge 900 ]; then
+                err_log "Docker did not start within 15 minutes; ${PACKAGE_NAME} was not started."
+            fi
+            sleep 10
+            WAITED=$((WAITED + 10))
+        done
+        start_container
+    ) </dev/null >/dev/null 2>&1 &
 }
 
 pkg_stop() {
