@@ -115,6 +115,7 @@ services:
   ${PACKAGE_NAME}:
     image: ${DOCKER_IMAGE}
     container_name: ${PACKAGE_NAME}
+    restart: unless-stopped
     ports:
       - "9091:9091"
       - "51413:51413"
@@ -187,20 +188,45 @@ pkg_post_install() {
     log "Post-installation steps completed successfully."
 }
 
-pkg_start() {
-    log "Starting ${PACKAGE_NAME} container using docker compose..."
-    detect_primary_volume
-    resolve_qpkg_path
-    detect_docker_compose
+docker_ready() {
+    "$DOCKER_PATH" info >/dev/null 2>&1
+}
+
+start_container() {
     DC_FILE="${QPKG_PATH}/docker-compose.yml"
-    "$DOCKER_PATH" compose -f "$DC_FILE" up -d
+    OUTPUT=$("$DOCKER_PATH" compose -f "$DC_FILE" up -d 2>&1)
     # Check if the container is running by filtering for running services.
     RUNNING_SERVICE=$("$DOCKER_PATH" compose -f "$DC_FILE" ps --services --filter "status=running" | grep -w "${PACKAGE_NAME}")
     if [ -n "$RUNNING_SERVICE" ]; then
         log "${PACKAGE_NAME} container started successfully."
     else
-        err_log "Failed to start ${PACKAGE_NAME} container using docker compose."
+        err_log "Failed to start ${PACKAGE_NAME} container using docker compose: $(echo "$OUTPUT" | tail -n 3)"
     fi
+}
+
+pkg_start() {
+    log "Starting ${PACKAGE_NAME} container using docker compose..."
+    detect_primary_volume
+    resolve_qpkg_path
+    detect_docker_compose
+    if docker_ready; then
+        start_container
+        return
+    fi
+    # On boot Container Station may need several minutes to bring Docker up (longer than the QPKG
+    # start timeout), so wait for it in the background instead of failing.
+    log "Docker is not ready yet; ${PACKAGE_NAME} will start as soon as it is."
+    (
+        WAITED=0
+        until docker_ready; do
+            if [ "$WAITED" -ge 900 ]; then
+                err_log "Docker did not start within 15 minutes; ${PACKAGE_NAME} was not started."
+            fi
+            sleep 10
+            WAITED=$((WAITED + 10))
+        done
+        start_container
+    ) </dev/null >/dev/null 2>&1 &
 }
 
 pkg_stop() {
