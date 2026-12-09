@@ -188,8 +188,14 @@ pkg_post_install() {
     log "Post-installation steps completed successfully."
 }
 
+# Non-fatal check that Container Station's docker binary, compose plugin and daemon are all usable.
+# On boot the binary itself may not exist yet, so this can't rely on detect_docker_compose.
 docker_ready() {
-    "$DOCKER_PATH" info >/dev/null 2>&1
+    CONTAINER_STATION_DIR=$(/sbin/getcfg container-station Install_Path -f /etc/config/qpkg.conf)
+    DOCKER_PATH="$CONTAINER_STATION_DIR/bin/docker"
+    [ -n "$CONTAINER_STATION_DIR" ] && [ -x "$DOCKER_PATH" ] || return 1
+    "$DOCKER_PATH" info >/dev/null 2>&1 && "$DOCKER_PATH" compose version >/dev/null 2>&1 || return 1
+    export PATH="$(dirname "$DOCKER_PATH"):$PATH"
 }
 
 start_container() {
@@ -208,7 +214,6 @@ pkg_start() {
     log "Starting ${PACKAGE_NAME} container using docker compose..."
     detect_primary_volume
     resolve_qpkg_path
-    detect_docker_compose
     if docker_ready; then
         start_container
         return
