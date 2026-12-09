@@ -1,7 +1,7 @@
 #!/bin/bash
 # Default variables 
 PACKAGE_NAME="${PACKAGE_NAME:-transmission}"  # also define in PKG_PRE_REMOVE as that doesn't have access to these variables 
-DOCKER_IMAGE="${DOCKER_IMAGE:-pavelgil/transmission:4.1.4}"  # replaced by build.sh with the image it built
+DOCKER_IMAGE="${DOCKER_IMAGE:-linuxserver/transmission:4.0.6}"  # replaced by build.sh with the image it built
 
 # Unified logging functions
 log() {
