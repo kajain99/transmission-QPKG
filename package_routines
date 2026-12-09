@@ -85,7 +85,8 @@ create_all_mounts_file() {
     fi
     # Start fresh by emptying the file
     > "$ALL_MOUNTS_FILE"
-    grep "^\[" "$SMB_CONF" | sed 's/\[\(.*\)\]/\1/' | while read -r SHARE_NAME; do
+    # [global] holds Samba settings, not a shared folder
+    grep "^\[" "$SMB_CONF" | sed 's/\[\(.*\)\]/\1/' | grep -vx "global" | while read -r SHARE_NAME; do
         SHARE_PATH=$(/sbin/getcfg "$SHARE_NAME" path -f "$SMB_CONF")
         if [ -n "$SHARE_PATH" ] && [ -d "$SHARE_PATH" ]; then
             if [ -w "$SHARE_PATH" ]; then
